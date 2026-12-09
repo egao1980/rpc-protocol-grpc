@@ -1,7 +1,7 @@
 (defsystem "rpc-protocol-grpc"
   :version "0.2.0"
   :description "gRPC binding for rpc-protocol (unary + streams + serve over grpc-protocol)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("rpc-protocol" (:version "grpc-protocol" "0.2.0"))
   :properties (:cl-repo (:ci (:with ("dissect"))))
