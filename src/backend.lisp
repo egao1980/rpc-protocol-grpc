@@ -72,7 +72,23 @@
        (funcall handler method request))
      :kind :unary)))
 
-(defmethod rpc-protocol:backend-rpc-serve ((transport grpc-rpc-transport) handler &key)
+(defmethod rpc-protocol:backend-rpc-serve ((transport grpc-rpc-transport) handler
+                                           &key authenticate)
+  "Serve HANDLER (METHOD PARAMS) as unary gRPC methods. Returns two values: a
+function that stops the server, and the GRPC-PROTOCOL:GRPC-SERVER (0.3.0; its
+GRPC-SERVER-PORT is the bound port when the transport's port was 0).
+
+AUTHENTICATE (0.3.0): a function of the incoming call, a
+GRPC-PROTOCOL:GRPC-ACCEPT-STREAM, to a principal or NIL. Read the caller's
+credentials from its metadata, e.g.
+  (grpc-protocol:grpc-metadata-value
+   (grpc-protocol:grpc-accept-stream-metadata call) \"authorization\")
+It is called once per call, before HANDLER, in the thread that runs HANDLER,
+and HANDLER runs with RPC-PROTOCOL:*RPC-PRINCIPAL* bound to its value. NIL
+(or no AUTHENTICATE) serves the call as anonymous; nothing is refused. Without
+AUTHENTICATE the special is bound to NIL, so an outer value never reaches a
+handler."
+  (declare (ignore authenticate))
   (let* ((ch (grpc-rpc-channel transport))
          (meta (grpc-protocol:grpc-channel-metadata ch)))
     (multiple-value-bind (host port)

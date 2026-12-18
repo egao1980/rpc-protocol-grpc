@@ -1,10 +1,10 @@
 (defsystem "rpc-protocol-grpc"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "gRPC binding for rpc-protocol (unary + streams + serve over grpc-protocol)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("rpc-protocol" (:version "grpc-protocol" "0.2.0"))
-  :properties (:cl-repo (:ci (:with ("dissect"))))
+  :depends-on ((:version "rpc-protocol" "0.3.0") (:version "grpc-protocol" "0.3.0"))
+  :properties (:cl-repo (:ci (:with ("dissect" "http-server-backend-http2" "http2"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -12,7 +12,10 @@
   :in-order-to ((test-op (test-op "rpc-protocol-grpc/tests"))))
 
 (defsystem "rpc-protocol-grpc/tests"
-  :depends-on ("rpc-protocol-grpc" "rove")
+  :depends-on ("rpc-protocol-grpc" "rove"
+               (:version "grpc-backend-http2" "0.6.0")
+               "http-protocol" "http-backend-async" "event-backend-libuv"
+               "encoding-protocol" "concurrency-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "package")
