@@ -63,13 +63,14 @@
                                          :credentials credentials
                                          :metadata metadata)))
 
-(defun %unary-handlers (handler)
+(defun %unary-handlers (handler authenticate)
   (lambda (method)
     (grpc-protocol:make-grpc-method-handler
      method
      (lambda (request stream)
-       (declare (ignore stream))
-       (funcall handler method request))
+       (let ((rpc-protocol:*rpc-principal*
+               (and authenticate (funcall authenticate stream))))
+         (funcall handler method request)))
      :kind :unary)))
 
 (defmethod rpc-protocol:backend-rpc-serve ((transport grpc-rpc-transport) handler
@@ -88,21 +89,21 @@ and HANDLER runs with RPC-PROTOCOL:*RPC-PRINCIPAL* bound to its value. NIL
 (or no AUTHENTICATE) serves the call as anonymous; nothing is refused. Without
 AUTHENTICATE the special is bound to NIL, so an outer value never reaches a
 handler."
-  (declare (ignore authenticate))
   (let* ((ch (grpc-rpc-channel transport))
          (meta (grpc-protocol:grpc-channel-metadata ch)))
     (multiple-value-bind (host port)
         (%parse-target (grpc-protocol:grpc-channel-target ch))
       (let ((server (grpc-protocol:grpc-serve
-                     (%unary-handlers handler)
+                     (%unary-handlers handler authenticate)
                      :host (or host "127.0.0.1")
                      :port port
                      :credentials (grpc-protocol:grpc-channel-credentials ch)
                      :metadata meta
                      :backend (or (grpc-protocol:grpc-channel-backend ch)
                                   grpc-protocol:*grpc-backend*))))
-        (lambda ()
-          (grpc-protocol:grpc-stop server))))))
+        (values (lambda ()
+                  (grpc-protocol:grpc-stop server))
+                server)))))
 
 (defun %open-stream (transport method mode metadata)
   (make-instance 'grpc-rpc-stream

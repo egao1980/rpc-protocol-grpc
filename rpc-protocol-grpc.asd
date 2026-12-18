@@ -15,6 +15,8 @@
   :depends-on ("rpc-protocol-grpc" "rove"
                (:version "grpc-backend-http2" "0.6.0")
                "http-protocol" "http-backend-async" "event-backend-libuv"
+               "http2/client"
+               "http2/server/threaded"
                "encoding-protocol" "concurrency-protocol")
   :pathname "tests"
   :serial t

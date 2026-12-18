@@ -36,6 +36,32 @@ Serve (unary, TLS via the loaded gRPC backend):
    :transport tr))
 ```
 
+`rpc-serve` returns two values: a function that stops the server, and the
+`grpc-protocol:grpc-server` (port 0 → `grpc-server-port` is the bound one).
+
+Who is calling (**0.3.0**, needs grpc-protocol 0.3.0 and a backend that fills
+call metadata, e.g. grpc-backend-http2 0.6.0): `:authenticate` is a function of
+the incoming call (a `grpc-protocol:grpc-accept-stream`) → principal or NIL.
+Called once per call in the handler's thread; the handler runs with
+`rpc-protocol:*rpc-principal*` bound to it. NIL or no `:authenticate` =
+anonymous (no refusal); without it the special is always NIL.
+
+```lisp
+(rpc-protocol:rpc-serve
+ (lambda (method params)
+   (declare (ignore method params))
+   rpc-protocol:*rpc-principal*)
+ :transport tr
+ :authenticate (lambda (call)
+                 (lookup-token
+                  (grpc-protocol:grpc-metadata-value
+                   (grpc-protocol:grpc-accept-stream-metadata call)
+                   "authorization"))))
+```
+
+Clients send credentials as channel metadata:
+`(grpc-rpc-connect target :metadata '(:authorization "Bearer t"))`.
+
 JSON-RPC is a different repo: [`rpc-protocol-json`](https://github.com/egao1980/rpc-protocol-json).
 
 ## License
