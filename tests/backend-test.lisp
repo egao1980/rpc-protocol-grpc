@@ -131,3 +131,135 @@
         (ok (equal "127.0.0.1:9"
                    (grpc-protocol:grpc-channel-target
                     (rpc-protocol-grpc:grpc-rpc-channel tr))))))))
+
+;;; rpc-protocol-grpc#7: :authenticate binds rpc-protocol:*rpc-principal*.
+
+(defun %bearer-principal (call)
+  "Test authenticator: the token after Bearer in authorization, NIL without one."
+  (let ((auth (grpc-protocol:grpc-metadata-value
+               (grpc-protocol:grpc-accept-stream-metadata call) "authorization")))
+    (and auth (> (length auth) 7) (subseq auth 7))))
+
+(defun %whoami (method params)
+  (declare (ignore method params))
+  (or rpc-protocol:*rpc-principal* "anonymous"))
+
+(defun %call-as (server principal)
+  "Run SERVER's registered unary handler on a mock call carrying PRINCIPAL's token."
+  (let ((handler (grpc-protocol:find-grpc-method-handler
+                  (mock-server-handlers server) "/t.S/WhoAmI")))
+    (funcall (grpc-protocol:grpc-method-handler-function handler)
+             nil
+             (make-instance 'grpc-protocol:grpc-accept-stream
+                            :channel nil :method "/t.S/WhoAmI"
+                            :metadata (and principal
+                                           (list (cons "authorization"
+                                                       (format nil "Bearer ~a" principal))))))))
+
+(defvar *served* nil)
+
+(defmethod grpc-protocol:backend-grpc-serve :around ((backend mock-backend) handlers
+                                                     &key host port credentials metadata)
+  (declare (ignore handlers host port credentials metadata))
+  (setf *served* (call-next-method)))
+
+(deftest authenticate-binds-principal-in-process
+  (with-mock
+      (lambda ()
+        (let ((stop (rpc-protocol:rpc-serve #'%whoami
+                                            :transport (rpc-protocol-grpc:grpc-rpc-listen
+                                                        :port 1 :credentials :ssl)
+                                            :authenticate #'%bearer-principal)))
+          (ok (equal "alice" (%call-as *served* "alice")))
+          (ok (equal "anonymous" (%call-as *served* nil)))
+          (funcall stop))
+        (testing "without :authenticate every caller is anonymous, token or not"
+          (let ((stop (rpc-protocol:rpc-serve #'%whoami
+                                              :transport (rpc-protocol-grpc:grpc-rpc-listen
+                                                          :port 1 :credentials :ssl)))
+                (rpc-protocol:*rpc-principal* "server-thread-value"))
+            (ok (equal "anonymous" (%call-as *served* "alice")))
+            (funcall stop))))))
+
+;;; Live loopback: grpc-backend-http2 server, the stack's client
+;;; (http-backend-async × libuv), three callers in flight at once.
+
+(defvar *arrived* nil)
+(defvar *release* nil)
+
+(defun %utf-8 (string)
+  (coerce (encoding-protocol:encode-to-octets string :encoding :utf-8)
+          '(vector (unsigned-byte 8))))
+
+(defun %principal-across-a-meeting (method params)
+  "All callers' handlers are in flight together: each reads the principal, waits
+for the test to let them go on (at most 5 s), and reads it again."
+  (declare (ignore method params))
+  (let ((before rpc-protocol:*rpc-principal*))
+    (stack-concurrency:signal-semaphore *arrived*)
+    (stack-concurrency:wait-on-semaphore *release* :timeout 5)
+    (%utf-8 (format nil "~a ~a"
+                    (or before "anonymous")
+                    (or rpc-protocol:*rpc-principal* "anonymous")))))
+
+(defun %tls-file (name)
+  (merge-pathnames (concatenate 'string "tests/tls/" name)
+                   (asdf:system-source-directory "rpc-protocol-grpc")))
+
+(defun %loopback-http ()
+  (let ((eb (event-backend-libuv:make-libuv-backend)))
+    (setf http-backend-async:*event-backend-maker* (lambda () eb))
+    (http-backend-async:ensure-http2)
+    (http-backend-async:make-async-backend)))
+
+(defun %live-call-as (http port principal)
+  (let ((tr (rpc-protocol-grpc:grpc-rpc-connect
+             (format nil "127.0.0.1:~d" port)
+             :credentials :ssl
+             :backend (grpc-backend-http2:make-http2-grpc-backend)
+             :metadata (list* :http-backend http
+                              :http-client (http-protocol:make-http-client
+                                            http :http-version :http/2 :verify nil)
+                              (and principal
+                                   (list :authorization (format nil "Bearer ~a" principal)))))))
+    (unwind-protect
+         (encoding-protocol:decode
+          (rpc-protocol:rpc-call "/t.S/WhoAmI" (%utf-8 "?") :transport tr :timeout 15)
+          :encoding :utf-8)
+      (rpc-protocol:rpc-close tr))))
+
+(deftest live-concurrent-callers-see-their-own-principal
+  (setf *arrived* (stack-concurrency:make-semaphore)
+        *release* (stack-concurrency:make-semaphore))
+  (let* ((http (%loopback-http))
+         (backend (grpc-backend-http2:make-http2-grpc-backend))
+         (stop nil)
+         (port nil))
+    ;; Through rpc-serve: its options reach this backend (rpc-protocol 0.3.0).
+    (multiple-value-bind (stop-fn server)
+        (rpc-protocol:rpc-serve
+         #'%principal-across-a-meeting
+         :transport (rpc-protocol-grpc:grpc-rpc-listen
+                     :port 0 :backend backend
+                     :credentials (list :ssl :cert (%tls-file "cert.pem")
+                                        :key (%tls-file "key.pem")))
+         :authenticate #'%bearer-principal)
+      (setf stop stop-fn
+            port (grpc-protocol:grpc-server-port server)))
+    (unwind-protect
+         (let ((callers (loop for who in '("alice" "bob" nil)
+                              collect (let ((who who))
+                                        (stack-concurrency:make-thread
+                                         (lambda () (%live-call-as http port who))
+                                         :name "grpc-principal caller")))))
+           (ok (loop repeat 3
+                     always (stack-concurrency:wait-on-semaphore *arrived* :timeout 10))
+               "three handlers in flight at once")
+           (stack-concurrency:signal-semaphore *release* :count 3)
+           (let ((answers (mapcar (lambda (th) (stack-concurrency:join-thread th :timeout 20))
+                                  callers)))
+             (ok (equal "alice alice" (first answers)))
+             (ok (equal "bob bob" (second answers)))
+             (ok (equal "anonymous anonymous" (third answers)))))
+      (stack-concurrency:signal-semaphore *release* :count 3)
+      (funcall stop))))

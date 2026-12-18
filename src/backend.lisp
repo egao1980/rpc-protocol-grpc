@@ -63,30 +63,47 @@
                                          :credentials credentials
                                          :metadata metadata)))
 
-(defun %unary-handlers (handler)
+(defun %unary-handlers (handler authenticate)
   (lambda (method)
     (grpc-protocol:make-grpc-method-handler
      method
      (lambda (request stream)
-       (declare (ignore stream))
-       (funcall handler method request))
+       (let ((rpc-protocol:*rpc-principal*
+               (and authenticate (funcall authenticate stream))))
+         (funcall handler method request)))
      :kind :unary)))
 
-(defmethod rpc-protocol:backend-rpc-serve ((transport grpc-rpc-transport) handler &key)
+(defmethod rpc-protocol:backend-rpc-serve ((transport grpc-rpc-transport) handler
+                                           &key authenticate)
+  "Serve HANDLER (METHOD PARAMS) as unary gRPC methods. Returns two values: a
+function that stops the server, and the GRPC-PROTOCOL:GRPC-SERVER (0.3.0; its
+GRPC-SERVER-PORT is the bound port when the transport's port was 0).
+
+AUTHENTICATE (0.3.0): a function of the incoming call, a
+GRPC-PROTOCOL:GRPC-ACCEPT-STREAM, to a principal or NIL. Read the caller's
+credentials from its metadata, e.g.
+  (grpc-protocol:grpc-metadata-value
+   (grpc-protocol:grpc-accept-stream-metadata call) \"authorization\")
+It is called once per call, before HANDLER, in the thread that runs HANDLER,
+and HANDLER runs with RPC-PROTOCOL:*RPC-PRINCIPAL* bound to its value. NIL
+(or no AUTHENTICATE) serves the call as anonymous; nothing is refused. Without
+AUTHENTICATE the special is bound to NIL, so an outer value never reaches a
+handler."
   (let* ((ch (grpc-rpc-channel transport))
          (meta (grpc-protocol:grpc-channel-metadata ch)))
     (multiple-value-bind (host port)
         (%parse-target (grpc-protocol:grpc-channel-target ch))
       (let ((server (grpc-protocol:grpc-serve
-                     (%unary-handlers handler)
+                     (%unary-handlers handler authenticate)
                      :host (or host "127.0.0.1")
                      :port port
                      :credentials (grpc-protocol:grpc-channel-credentials ch)
                      :metadata meta
                      :backend (or (grpc-protocol:grpc-channel-backend ch)
                                   grpc-protocol:*grpc-backend*))))
-        (lambda ()
-          (grpc-protocol:grpc-stop server))))))
+        (values (lambda ()
+                  (grpc-protocol:grpc-stop server))
+                server)))))
 
 (defun %open-stream (transport method mode metadata)
   (make-instance 'grpc-rpc-stream
