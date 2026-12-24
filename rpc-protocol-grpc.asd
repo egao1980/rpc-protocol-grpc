@@ -12,7 +12,8 @@
   :in-order-to ((test-op (test-op "rpc-protocol-grpc/tests"))))
 
 (defsystem "rpc-protocol-grpc/tests"
-  :depends-on ("rpc-protocol-grpc" "rove"
+  :depends-on ("rpc-protocol-grpc" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                (:version "grpc-backend-http2" "0.6.0")
                "http-protocol" "http-backend-async" "event-backend-libuv"
                "http2/client"
